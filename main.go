@@ -23,10 +23,10 @@ type ChatRequest struct {
 }
 
 type completionContext struct {
-	Filename        string
-	Language        string
-	File_content    string
-	Cursor_position int
+	Filename       string
+	Language       string
+	FileContent    string
+	CursorPosition int
 }
 
 type ChatCompletion struct {
@@ -46,6 +46,12 @@ type Message struct {
 }
 
 func main() {
+	http.HandleFunc("/complete", handleComplete)
+	fmt.Println("server is running on port 8000")
+	http.ListenAndServe(":8000", nil)
+}
+
+func handleComplete(w http.ResponseWriter, r *http.Request) {
 	posturl := "https://api.groq.com/openai/v1/chat/completions"
 	err := godotenv.Load(".env")
 	if err != nil {
@@ -56,19 +62,21 @@ func main() {
 
 	log.Print("Api key is", aiAPI)
 
-	test := completionContext{
-		Filename:        "main.go",
-		Language:        "go",
-		File_content:    "package main\n\nimport \"fmt\"\n\nfunc greet(name string) string {\n\treturn \n}\n\nfunc main() {\n\tfmt.Println(greet(\"world\"))\n}",
-		Cursor_position: 78,
+	// Read and parse request body
+	var ctx completionContext
+	if err := json.NewDecoder(r.Body).Decode(&ctx); err != nil {
+		http.Error(w, "Invalid request body", http.StatusBadRequest)
+		log.Printf("Failed to decode request: %v", err)
+		return
 	}
+	defer r.Body.Close()
 
 	data := ChatRequest{
 		Model: "llama-3.3-70b-versatile",
 		Messages: []ChatMessage{
 			{
 				Role:    "user",
-				Content: buildPrompt(test),
+				Content: buildPrompt(ctx),
 			},
 		},
 	}
@@ -107,14 +115,22 @@ func main() {
 
 	msg := unmarshalledResponse.Choices[0].Message.Content
 
+	w.Header().Set("Content-Type", "application/json ")
+	json.NewEncoder(w).Encode(msg)
+
 	fmt.Println("msg", msg)
 	defer res.Body.Close()
 }
 
 func buildPrompt(req completionContext) string {
-	return fmt.Sprintf(`You are a code completion assistant. Complete the code at CURSOR POSITION 
-	
+	prefix := req.FileContent[:req.CursorPosition]
+	suffix := req.FileContent[req.CursorPosition:]
+
+	return fmt.Sprintf(`You are a code completion assistant. Complete the code at <CURSOR>
+
 Language: %s
+Filename: %s
+		
 
 %s<CURSOR>%s
 
@@ -122,8 +138,9 @@ Rules:
 - Return ONLY the code that replaces <CURSOR>
 - No markdown, no backticks, no explanation
 - Match the existing style and indentation`,
-		req.File_content,
-		req.Cursor_position,
-		// req.Suffix,
+		req.Language,
+		req.Filename,
+		prefix,
+		suffix,
 	)
 }
